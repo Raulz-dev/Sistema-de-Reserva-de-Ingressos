@@ -4,6 +4,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cinemas.infrastructure.models import RoomModel
+from app.sessions.domain.exceptions import (
+    SessionConflictError,
+    SessionRoomNotFoundError,
+)
 from app.sessions.domain.repository import SessionRepository
 from app.sessions.domain.session import Session
 from app.sessions.infrastructure.model import SessionModel
@@ -14,7 +19,8 @@ class SQLAlchemySessionRepository(SessionRepository):
         self._db = db
 
     async def create_session(self, session: Session) -> Session:
-        model = self._to_model(session)
+        dimensions = await self._get_room_dimensions(session.room_id)
+        model = self._to_model(session, *dimensions)
         self._db.add(model)
         await self._db.commit()
         await self._db.refresh(model)
@@ -54,9 +60,20 @@ class SQLAlchemySessionRepository(SessionRepository):
         return await self._db.scalar(query) is not None
 
     async def update_session(self, session: Session) -> Session:
-        model = await self._db.get(SessionModel, session.id)
+        model = await self._db.scalar(
+            select(SessionModel)
+            .where(SessionModel.id == session.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if model is None:
             return session
+        if model.room_id != session.room_id:
+            rows, seats_per_row = await self._get_room_dimensions(session.room_id)
+            if rows < model.seat_row_count or seats_per_row < model.seat_seats_per_row:
+                raise SessionConflictError(
+                    "O mapa de assentos da sessão não cabe na sala de destino."
+                )
         model.movie_id = session.movie_id
         model.room_id = session.room_id
         model.starts_at = session.starts_at
@@ -67,12 +84,28 @@ class SQLAlchemySessionRepository(SessionRepository):
         await self._db.refresh(model)
         return self._to_domain(model)
 
+    async def _get_room_dimensions(self, room_id: UUID) -> tuple[int, int]:
+        dimensions = (
+            await self._db.execute(
+                select(RoomModel.row_count, RoomModel.seats_per_row)
+                .where(RoomModel.id == room_id, RoomModel.is_active.is_(True))
+                .with_for_update(read=True)
+            )
+        ).one_or_none()
+        if dimensions is None:
+            raise SessionRoomNotFoundError("Sala ativa não encontrada.")
+        return dimensions.row_count, dimensions.seats_per_row
+
     @staticmethod
-    def _to_model(session: Session) -> SessionModel:
+    def _to_model(
+        session: Session, seat_row_count: int, seat_seats_per_row: int
+    ) -> SessionModel:
         return SessionModel(
             id=session.id,
             movie_id=session.movie_id,
             room_id=session.room_id,
+            seat_row_count=seat_row_count,
+            seat_seats_per_row=seat_seats_per_row,
             starts_at=session.starts_at,
             ends_at=session.ends_at,
             price=session.price,
