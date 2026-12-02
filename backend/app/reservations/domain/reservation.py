@@ -9,6 +9,8 @@ from app.reservations.domain.exceptions import (
 )
 
 SEAT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,9}")
+MAX_SEAT_PAGE_SIZE = 250
+MAX_SEAT_OFFSET = (2**31 - 1) ** 2
 HOLD_DURATION = timedelta(minutes=10)
 
 
@@ -53,13 +55,11 @@ class ReservationSession:
         ):
             raise InvalidSeatsError("Um ou mais assentos não existem nesta sessão.")
 
-    def available_seats(self, occupied: set[Seat]) -> list[Seat]:
-        return [
-            seat
-            for row in range(1, self.row_count + 1)
-            for number in range(1, self.seats_per_row + 1)
-            if (seat := Seat(row, number)) not in occupied
-        ]
+
+@dataclass(frozen=True)
+class AvailableSeatPage:
+    seats: list[Seat]
+    next_offset: int | None
 
 
 @dataclass(frozen=True)

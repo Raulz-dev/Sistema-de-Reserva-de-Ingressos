@@ -26,9 +26,17 @@ class UpdateRoom:
     ) -> Room:
         if await self._cinema_repository.find_cinema_by_id(cinema_id) is None:
             raise CinemaNotFoundError("Cinema não encontrado.")
-        room = await self._room_repository.find_room_by_id(cinema_id, room_id)
+        room = await self._room_repository.find_room_by_id(
+            cinema_id, room_id, for_update=True
+        )
         if room is None:
             raise RoomNotFoundError("Sala não encontrada.")
+
+        if row_count is not None or seats_per_row is not None:
+            room.change_layout(
+                room.row_count if row_count is None else row_count,
+                room.seats_per_row if seats_per_row is None else seats_per_row,
+            )
 
         if name is not None:
             previous_name = room.name
@@ -38,10 +46,7 @@ class UpdateRoom:
                     cinema_id, room.name
                 )
                 if existing is not None:
-                    raise RoomNameAlreadyExistsError("Já existe uma sala com este nome.")
-        if row_count is not None:
-            room.change_row_count(row_count)
-        if seats_per_row is not None:
-            room.change_seats_per_row(seats_per_row)
-
+                    raise RoomNameAlreadyExistsError(
+                        "Já existe uma sala com este nome."
+                    )
         return await self._room_repository.update_room(room)

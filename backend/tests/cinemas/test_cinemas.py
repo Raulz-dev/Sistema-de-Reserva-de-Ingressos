@@ -2,7 +2,9 @@ from uuid import uuid7
 
 import pytest
 
+from app.cinemas.application.create_room import CreateRoom
 from app.cinemas.application.update_cinema import UpdateCinema
+from app.cinemas.application.update_room import UpdateRoom
 from app.cinemas.domain.cinema import Cinema
 from app.cinemas.domain.exceptions import InvalidCinemaError, InvalidRoomError
 from app.cinemas.domain.room import Room
@@ -73,3 +75,49 @@ async def test_update_cinema_clears_complement_when_explicitly_requested() -> No
     )
 
     assert updated.complement is None
+
+
+class FakeRoomRepository:
+    def __init__(self, room: Room | None = None) -> None:
+        self.room = room
+
+    async def find_room_by_id(self, cinema_id, room_id, *, for_update=False):
+        return self.room
+
+    async def find_room_by_name(self, cinema_id, name):
+        return None
+
+    async def create_room(self, room):
+        self.room = room
+        return room
+
+    async def update_room(self, room):
+        self.room = room
+        return room
+
+
+@pytest.mark.parametrize("rows,seats", [(101, 1), (1, 101), (21, 100)])
+async def test_create_room_rejects_excessive_capacity(rows, seats) -> None:
+    cinema = make_cinema()
+    rooms = FakeRoomRepository()
+
+    with pytest.raises(InvalidRoomError):
+        await CreateRoom(FakeCinemaRepository(cinema), rooms).execute(
+            cinema.id, "Sala teste", rows, seats
+        )
+    assert rooms.room is None
+
+
+async def test_update_room_checks_final_layout_before_mutating() -> None:
+    cinema = make_cinema()
+    room = Room(cinema.id, "Sala teste", 20, 100)
+    use_case = UpdateRoom(FakeCinemaRepository(cinema), FakeRoomRepository(room))
+
+    with pytest.raises(InvalidRoomError):
+        await use_case.execute(cinema.id, room.id, row_count=21)
+    assert (room.row_count, room.seats_per_row) == (20, 100)
+
+    updated = await use_case.execute(
+        cinema.id, room.id, row_count=100, seats_per_row=20
+    )
+    assert updated.capacity == 2000

@@ -94,14 +94,17 @@ class SQLAlchemyRoomRepository(RoomRepository):
         await self._db.refresh(model)
         return self._to_domain(model)
 
-    async def find_room_by_id(self, cinema_id: UUID, room_id: UUID) -> Room | None:
-        model = await self._db.scalar(
-            select(RoomModel).where(
-                RoomModel.id == room_id,
-                RoomModel.cinema_id == cinema_id,
-                RoomModel.is_active.is_(True),
-            )
+    async def find_room_by_id(
+        self, cinema_id: UUID, room_id: UUID, *, for_update: bool = False
+    ) -> Room | None:
+        query = select(RoomModel).where(
+            RoomModel.id == room_id,
+            RoomModel.cinema_id == cinema_id,
+            RoomModel.is_active.is_(True),
         )
+        if for_update:
+            query = query.with_for_update()
+        model = await self._db.scalar(query)
         return None if model is None else self._to_domain(model)
 
     async def find_active_room_by_id(self, room_id: UUID) -> Room | None:

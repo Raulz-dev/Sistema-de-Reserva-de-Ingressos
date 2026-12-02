@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from app.reservations.domain.exceptions import InvalidSeatsError
+from app.reservations.domain.limits import MAX_SEATS_PER_ACCOUNT_PER_SESSION
 from app.reservations.domain.repository import ReservationRepository
 from app.reservations.domain.reservation import Reservation, Seat
 
@@ -14,6 +15,10 @@ class CreateReservation:
     ) -> Reservation:
         if not seat_ids:
             raise InvalidSeatsError("Informe pelo menos um assento.")
+        if len(seat_ids) > MAX_SEATS_PER_ACCOUNT_PER_SESSION:
+            raise InvalidSeatsError(
+                f"Selecione até {MAX_SEATS_PER_ACCOUNT_PER_SESSION} assentos por pedido."
+            )
         seats = tuple(Seat.from_id(seat_id) for seat_id in seat_ids)
         if len(set(seats)) != len(seats):
             raise InvalidSeatsError("A lista contém assentos repetidos.")

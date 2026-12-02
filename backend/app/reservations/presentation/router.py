@@ -1,7 +1,7 @@
 from typing import Annotated, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.reservations.application.create_reservation import CreateReservation
 from app.reservations.application.list_available_seats import ListAvailableSeats
@@ -11,6 +11,7 @@ from app.reservations.domain.exceptions import (
     ReservationSessionNotFoundError,
     ReservationSessionUnavailableError,
 )
+from app.reservations.domain.reservation import MAX_SEAT_OFFSET, MAX_SEAT_PAGE_SIZE
 from app.reservations.presentation.dependencies import (
     get_create_reservation,
     get_list_available_seats,
@@ -40,16 +41,20 @@ def raise_reservation_http_error(error: ReservationError) -> NoReturn:
 async def list_available_seats(
     session_id: UUID,
     use_case: Annotated[ListAvailableSeats, Depends(get_list_available_seats)],
+    offset: Annotated[int, Query(ge=0, le=MAX_SEAT_OFFSET)] = 0,
+    limit: Annotated[int, Query(ge=1, le=MAX_SEAT_PAGE_SIZE)] = MAX_SEAT_PAGE_SIZE,
 ) -> AvailableSeatsResponse:
     try:
-        seats = await use_case.execute(session_id)
+        page = await use_case.execute(session_id, offset, limit)
     except (
         ReservationSessionNotFoundError,
         ReservationSessionUnavailableError,
     ) as error:
         raise_reservation_http_error(error)
     return AvailableSeatsResponse(
-        session_id=session_id, available_seats=[seat.id for seat in seats]
+        session_id=session_id,
+        available_seats=[seat.id for seat in page.seats],
+        next_offset=str(page.next_offset) if page.next_offset is not None else None,
     )
 
 

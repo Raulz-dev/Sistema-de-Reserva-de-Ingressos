@@ -20,7 +20,7 @@ Os perfis estão em .codex/agents/:
 - backend: responsável pelo fluxo completo no servidor e seus testes.
 - banco: modelagem, migrations, integridade, índices e concorrência, em colaboração com backend.
 - frontend: experiência de uso e integração com a API.
-- qualidade: revisão independente e validação de integração, segurança e regressões.
+- qualidade: revisão independente de legibilidade, manutenibilidade e arquitetura, com validação de integração, segurança e regressões.
 - seguranca: revisão defensiva especializada em autenticação, autorização, proteção de dados e abuso do fluxo de reservas.
 
 ## Delegação

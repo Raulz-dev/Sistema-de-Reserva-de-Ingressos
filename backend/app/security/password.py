@@ -1,4 +1,13 @@
+from anyio import CapacityLimiter
 from pwdlib import PasswordHash
+
+password_work_limiter = CapacityLimiter(4)
+
+# Generated with PasswordHash.recommended() for uniform work on unknown accounts.
+DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$x1qwiEeBcuvEhi7BnldrFw"
+    "$nPwwy/YGEEcDcYIckmAHQYcv0+bQjoV8PW2q4HQiySE"
+)
 
 
 class PasswordHasher:

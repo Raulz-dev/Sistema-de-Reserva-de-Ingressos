@@ -2,6 +2,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.cinemas.domain.room import MAX_ROOM_ROWS, MAX_SEATS_PER_ROW
+
 
 class CinemaResponse(BaseModel):
     id: UUID
@@ -44,11 +46,11 @@ class RoomResponse(BaseModel):
 
 class CreateRoomRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    row_count: int = Field(gt=0)
-    seats_per_row: int = Field(gt=0)
+    row_count: int = Field(gt=0, le=MAX_ROOM_ROWS)
+    seats_per_row: int = Field(gt=0, le=MAX_SEATS_PER_ROW)
 
 
 class UpdateRoomRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
-    row_count: int | None = Field(default=None, gt=0)
-    seats_per_row: int | None = Field(default=None, gt=0)
+    row_count: int | None = Field(default=None, gt=0, le=MAX_ROOM_ROWS)
+    seats_per_row: int | None = Field(default=None, gt=0, le=MAX_SEATS_PER_ROW)

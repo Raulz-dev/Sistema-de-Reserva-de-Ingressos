@@ -1,34 +1,39 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 
 from app.users.application.change_password import ChangePassword
-from app.users.application.create_user import CreateUser
 from app.users.application.get_user_by_id import GetUserById
 from app.users.application.list_all_users import ListUsers
 from app.users.application.update_user import UpdateUser
 from app.users.domain.enums import UserRole
 from app.users.domain.exceptions import (
     InvalidCredentialsError,
+    InvalidUserNameError,
     PasswordMismatchError,
     UserEmailAlreadyExistsError,
     UserNotFoundError,
 )
 from app.users.domain.user import User
 from app.users.presentation.dependencies import (
+    AccountEmailDependency,
+    EmailRequestWorker,
     get_change_password,
-    get_create_user,
     get_current_user,
     get_list_all_user,
     get_update_user,
     get_user_by_id,
+    get_user_for_reauthentication,
     require_admin,
 )
 from app.users.presentation.schemas import (
+    EMAIL_REQUEST_MESSAGE,
+    INVALID_TOKEN_MESSAGE,
     ChangePasswordRequest,
     ChangePasswordResponse,
     CreateUserRequest,
+    EmailRequest,
     UpdateUserRequest,
     UserResponse,
 )
@@ -56,9 +61,7 @@ async def list_users(
     return [to_response(user) for user in users]
 
 
-@router.get(
-    "/{user_id}", response_model=UserResponse, status_code=status.HTTP_200_OK
-)
+@router.get("/{user_id}", response_model=UserResponse, status_code=status.HTTP_200_OK)
 async def get_user(
     user_id: UUID,
     use_case: Annotated[GetUserById, Depends(get_user_by_id)],
@@ -80,26 +83,30 @@ async def get_user(
     return to_response(user)
 
 
-@router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-async def create_user(
-    data: CreateUserRequest, use_case: Annotated[CreateUser, Depends(get_create_user)]
-) -> UserResponse:
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
+async def request_registration(
+    data: EmailRequest,
+    worker: EmailRequestWorker,
+    background: BackgroundTasks,
+) -> ChangePasswordResponse:
+    background.add_task(worker, data.email, "registration")
+    return ChangePasswordResponse(message=EMAIL_REQUEST_MESSAGE)
+
+
+@router.post("/confirm", status_code=status.HTTP_204_NO_CONTENT)
+async def confirm_registration(
+    data: CreateUserRequest, use_case: AccountEmailDependency
+) -> Response:
     try:
-        user = await use_case.execute(
-            name=data.name, email=data.email, password=data.password
-        )
-
-    except UserEmailAlreadyExistsError as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(error)
-        ) from error
-
-    return to_response(user)
+        created = await use_case.register(data.token, data.name, data.password)
+    except InvalidUserNameError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    if not created:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_TOKEN_MESSAGE)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.put(
-    "/{user_id}", response_model=UserResponse, status_code=status.HTTP_200_OK
-)
+@router.put("/{user_id}", response_model=UserResponse, status_code=status.HTTP_200_OK)
 async def update_user(
     user_id: UUID,
     data: UpdateUserRequest,
@@ -132,7 +139,7 @@ async def change_password(
     user_id: UUID,
     data: ChangePasswordRequest,
     use_case: Annotated[ChangePassword, Depends(get_change_password)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_user_for_reauthentication)],
 ) -> ChangePasswordResponse:
     if current_user.id != user_id:
         raise HTTPException(
@@ -144,6 +151,7 @@ async def change_password(
         await use_case.execute(
             user_id,
             email=data.email,
+            current_password=data.current_password,
             new_password=data.new_password,
             new_password_confirmation=data.new_password_confirmation,
         )

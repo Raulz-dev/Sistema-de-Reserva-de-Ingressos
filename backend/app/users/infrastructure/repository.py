@@ -1,13 +1,13 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.users.domain.exceptions import UserEmailAlreadyExistsError
 from app.users.domain.repository import UserRepository
 from app.users.domain.user import User
-from app.users.infrastructure.models import UserModel
+from app.users.infrastructure.models import EmailTokenModel, UserModel
 
 
 class SQLAlchemyUserRepository(UserRepository):
@@ -57,11 +57,18 @@ class SQLAlchemyUserRepository(UserRepository):
             return None
 
         user_model.name = user.name
-        user_model.email = user.email
+        email_changed = user_model.email != user.email
+        if email_changed:
+            user_model.email = user.email
+            user_model.recovery_disabled = True
         user_model.role = user.role
-        user_model.password_hash = user.password_hash
 
         try:
+            if email_changed:
+                await self._db.flush()
+                await self._db.execute(
+                    delete(EmailTokenModel).where(EmailTokenModel.user_id == user.id)
+                )
             await self._db.commit()
         except IntegrityError as error:
             await self._db.rollback()
@@ -69,6 +76,23 @@ class SQLAlchemyUserRepository(UserRepository):
         await self._db.refresh(user_model)
 
         return self._to_domain(user_model)
+
+    async def change_password(
+        self, user_id: UUID, expected_hash: str, password_hash: str
+    ) -> bool:
+        changed_id = await self._db.scalar(
+            update(UserModel)
+            .where(UserModel.id == user_id, UserModel.password_hash == expected_hash)
+            .values(password_hash=password_hash)
+            .returning(UserModel.id)
+        )
+        if changed_id is None:
+            return False
+        await self._db.execute(
+            delete(EmailTokenModel).where(EmailTokenModel.user_id == user_id)
+        )
+        await self._db.commit()
+        return True
 
     async def list_user(self) -> list[User] | None:
         all_users = select(UserModel).order_by(UserModel.name)

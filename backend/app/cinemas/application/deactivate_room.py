@@ -14,7 +14,9 @@ class DeactivateRoom:
     async def execute(self, cinema_id: UUID, room_id: UUID) -> None:
         if await self._cinema_repository.find_cinema_by_id(cinema_id) is None:
             raise CinemaNotFoundError("Cinema não encontrado.")
-        room = await self._room_repository.find_room_by_id(cinema_id, room_id)
+        room = await self._room_repository.find_room_by_id(
+            cinema_id, room_id, for_update=True
+        )
         if room is None:
             raise RoomNotFoundError("Sala não encontrada.")
         room.deactivate()

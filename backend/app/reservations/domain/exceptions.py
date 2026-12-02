@@ -16,3 +16,7 @@ class InvalidSeatsError(ReservationError):
 
 class SeatsOccupiedError(ReservationError):
     pass
+
+
+class SeatQuotaExceededError(ReservationError):
+    pass

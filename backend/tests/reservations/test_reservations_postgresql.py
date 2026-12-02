@@ -1,13 +1,13 @@
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid7
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import func, select, text, update
+from sqlalchemy import Select, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -87,7 +87,8 @@ class CinemaTest:
                 select(SeatHoldModel).where(SeatHoldModel.session_id == session_id)
             )
             return reservations, {
-                (hold.row_number, hold.seat_number): hold.reservation_id for hold in holds
+                (hold.row_number, hold.seat_number): hold.reservation_id
+                for hold in holds
             }
 
 
@@ -191,20 +192,28 @@ async def cinema() -> AsyncIterator[CinemaTest]:
         await admin_engine.dispose()
 
 
-async def test_simultaneous_reservations_persist_one_winner(cinema: CinemaTest) -> None:
-    session_id = await cinema.create_session()
+async def simultaneous_reservations(
+    cinema: CinemaTest, session_id: UUID, batches: list[tuple[UUID, list[str]]]
+) -> list[Response]:
+    return await contend_for_row_lock(
+        cinema,
+        select(SessionModel.id).where(SessionModel.id == session_id),
+        [cinema.reserve(session_id, user_id, seats) for user_id, seats in batches],
+    )
+
+
+async def contend_for_row_lock(
+    cinema: CinemaTest,
+    row: Select[tuple[UUID]],
+    requests: list[Coroutine[None, None, Response]],
+) -> list[Response]:
     cinema.contender_pids = []
     try:
         # A trava externa sai somente após as duas transações entrarem na disputa.
         async with asyncio.TaskGroup() as contenders, cinema.db.begin() as blocker:
-            await blocker.scalar(
-                select(SessionModel.id)
-                .where(SessionModel.id == session_id)
-                .with_for_update()
-            )
-            requests = [
-                contenders.create_task(cinema.reserve(session_id, user_id, ["1-1"]))
-                for user_id in cinema.users
+            await blocker.scalar(row.with_for_update())
+            requests_in_flight = [
+                contenders.create_task(request) for request in requests
             ]
             async with asyncio.timeout(5):
                 while True:
@@ -220,9 +229,16 @@ async def test_simultaneous_reservations_persist_one_winner(cinema: CinemaTest) 
                         if waiting == 2:
                             break
                     await asyncio.sleep(0.01)
-        responses = [request.result() for request in requests]
+        return [request.result() for request in requests_in_flight]
     finally:
         cinema.contender_pids = None
+
+
+async def test_simultaneous_reservations_persist_one_winner(cinema: CinemaTest) -> None:
+    session_id = await cinema.create_session()
+    responses = await simultaneous_reservations(
+        cinema, session_id, [(user_id, ["1-1"]) for user_id in cinema.users]
+    )
 
     assert sorted(response.status_code for response in responses) == [201, 409]
     winner = next(
@@ -236,6 +252,85 @@ async def test_simultaneous_reservations_persist_one_winner(cinema: CinemaTest) 
     assert reservation.user_id == cinema.users[winner]
     assert holds == {(1, 1): reservation.id}
     assert "1-1" not in await cinema.available(session_id)
+
+
+async def test_concurrent_batches_for_same_account_respect_quota(
+    cinema: CinemaTest,
+) -> None:
+    session_id = await cinema.create_session()
+    user_id = cinema.users[0]
+    first = await cinema.reserve(session_id, user_id, ["1-1"])
+    assert first.status_code == 201, first.text
+    batches = [(user_id, ["1-2", "1-3"]), (user_id, ["2-1", "2-2", "2-3"])]
+
+    # Both batches fit with the existing hold, but the combined total would be six.
+    responses = await simultaneous_reservations(cinema, session_id, batches)
+
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    winner = next(response for response in responses if response.status_code == 201)
+    reservations, holds = await cinema.persisted(session_id)
+    assert {str(reservation.id) for reservation in reservations} == {
+        first.json()["id"],
+        winner.json()["id"],
+    }
+    assert all(reservation.user_id == user_id for reservation in reservations)
+    assert len(holds) <= 5
+    assert {f"{row}-{number}" for row, number in holds} == {
+        "1-1",
+        *winner.json()["seat_ids"],
+    }
+
+
+async def test_quota_sums_active_batches_and_expiration_releases_it(
+    cinema: CinemaTest,
+) -> None:
+    session_id = await cinema.create_session()
+    user_id = cinema.users[0]
+    first_batch = ["1-1", "1-2", "1-3"]
+    oversized = await cinema.reserve(
+        session_id, user_id, [*first_batch, "2-1", "2-2", "2-3"]
+    )
+    assert oversized.status_code == 422, oversized.text
+    assert await cinema.persisted(session_id) == ([], {})
+
+    first = await cinema.reserve(session_id, user_id, first_batch)
+    second = await cinema.reserve(session_id, user_id, ["2-1", "2-2"])
+    assert first.status_code == second.status_code == 201
+    denied = await cinema.reserve(session_id, user_id, ["2-3"])
+    assert denied.status_code == 409, denied.text
+    reservations, holds = await cinema.persisted(session_id)
+    assert {str(reservation.id) for reservation in reservations} == {
+        first.json()["id"],
+        second.json()["id"],
+    }
+    assert set(holds) == {(1, 1), (1, 2), (1, 3), (2, 1), (2, 2)}
+
+    async with cinema.db.begin() as db:
+        expired_at = await db.scalar(select(func.clock_timestamp())) - timedelta(
+            seconds=1
+        )
+        await db.execute(
+            update(ReservationModel)
+            .where(ReservationModel.id == UUID(first.json()["id"]))
+            .values(
+                created_at=expired_at - timedelta(minutes=10),
+                expires_at=expired_at,
+            )
+        )
+
+    replacement = await cinema.reserve(session_id, user_id, first_batch)
+    assert replacement.status_code == 201, replacement.text
+    other_account = await cinema.reserve(session_id, cinema.users[1], ["2-3"])
+    assert other_account.status_code == 201, other_account.text
+    _, holds = await cinema.persisted(session_id)
+    assert {str(owner) for owner in holds.values()} == {
+        replacement.json()["id"],
+        second.json()["id"],
+        other_account.json()["id"],
+    }
+    assert (
+        sum(str(owner) != other_account.json()["id"] for owner in holds.values()) == 5
+    )
 
 
 async def test_conflicting_batch_persists_no_partial_reservation(
@@ -255,7 +350,9 @@ async def test_conflicting_batch_persists_no_partial_reservation(
     assert holds == {(1, 2): existing_id}
 
 
-async def test_expired_hold_is_available_and_can_be_replaced(cinema: CinemaTest) -> None:
+async def test_expired_hold_is_available_and_can_be_replaced(
+    cinema: CinemaTest,
+) -> None:
     session_id = await cinema.create_session()
     first = await cinema.reserve(session_id, cinema.users[0], ["2-1"])
     assert first.status_code == 201, first.text
@@ -265,7 +362,9 @@ async def test_expired_hold_is_available_and_can_be_replaced(cinema: CinemaTest)
     async with cinema.db.begin() as db:
         reservation = await db.get(ReservationModel, first_id)
         assert reservation.expires_at - reservation.created_at == timedelta(minutes=10)
-        assert reservation.expires_at == datetime.fromisoformat(first.json()["expires_at"])
+        assert reservation.expires_at == datetime.fromisoformat(
+            first.json()["expires_at"]
+        )
         expired_at = await db.scalar(select(func.clock_timestamp())) - timedelta(
             seconds=1
         )
@@ -302,7 +401,9 @@ async def test_expired_hold_is_available_and_can_be_replaced(cinema: CinemaTest)
     assert holds == {(2, 1): second_id}
 
 
-async def test_existing_session_keeps_seats_after_room_resize(cinema: CinemaTest) -> None:
+async def test_existing_session_keeps_seats_after_room_resize(
+    cinema: CinemaTest,
+) -> None:
     session_id = await cinema.create_session()
     original_seats = ["1-1", "1-2", "1-3", "2-1", "2-2", "2-3"]
     assert await cinema.available(session_id) == original_seats
@@ -371,3 +472,118 @@ async def test_session_changes_room_only_when_snapshot_fits(cinema: CinemaTest) 
     existing_id = UUID(first.json()["id"])
     assert [reservation.id for reservation in reservations] == [existing_id]
     assert holds == {(2, 3): existing_id}
+
+
+async def test_legacy_seat_map_pages_keep_coordinates_and_availability(
+    cinema: CinemaTest,
+) -> None:
+    session_id = await cinema.create_session()
+    dimension = 2**31 - 1
+    async with cinema.db.begin() as db:
+        await db.execute(
+            update(SessionModel)
+            .where(SessionModel.id == session_id)
+            .values(seat_row_count=dimension, seat_seats_per_row=dimension)
+        )
+
+    seat = f"{dimension}-1"
+    assert (
+        await cinema.reserve(session_id, cinema.users[0], [seat])
+    ).status_code == 201
+
+    url = f"{API}/sessions/{session_id}/seats"
+    offset = (dimension - 1) * dimension
+    response = await cinema.http.get(url, params={"offset": offset, "limit": 1})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "session_id": str(session_id),
+        "available_seats": [],
+        "next_offset": str(offset + 1),
+    }
+
+    response = await cinema.http.get(url, params={"offset": offset + 1, "limit": 2})
+    assert response.json()["available_seats"] == [f"{dimension}-2", f"{dimension}-3"]
+
+    response = await cinema.http.get(url, params={"offset": dimension**2 - 1})
+    assert response.json()["available_seats"] == [f"{dimension}-{dimension}"]
+    assert response.json()["next_offset"] is None
+
+    response = await cinema.http.get(url, params={"offset": dimension**2})
+    assert response.json()["available_seats"] == []
+    assert response.json()["next_offset"] is None
+
+    response = await cinema.http.get(url, params={"limit": 251})
+    assert response.status_code == 422
+
+    async with cinema.db.begin() as db:
+        now = datetime.now(UTC)
+        await db.execute(
+            update(ReservationModel)
+            .where(ReservationModel.session_id == session_id)
+            .values(
+                created_at=now - timedelta(minutes=11),
+                expires_at=now - timedelta(minutes=1),
+            )
+        )
+
+    response = await cinema.http.get(url, params={"offset": offset, "limit": 1})
+    assert response.json()["available_seats"] == [seat]
+
+
+async def test_concurrent_room_updates_validate_combined_capacity(
+    cinema: CinemaTest,
+) -> None:
+    async with cinema.db.begin() as db:
+        await db.execute(
+            update(RoomModel)
+            .where(RoomModel.id == cinema.room_id)
+            .values(row_count=20, seats_per_row=20)
+        )
+    url = f"{API}/cinemas/{cinema.cinema_id}/rooms/{cinema.room_id}"
+    headers = cinema.auth(cinema.admin_id)
+    responses = await contend_for_row_lock(
+        cinema,
+        select(RoomModel.id).where(RoomModel.id == cinema.room_id),
+        [
+            cinema.http.put(url, headers=headers, json={"row_count": 100}),
+            cinema.http.put(url, headers=headers, json={"seats_per_row": 100}),
+        ],
+    )
+    assert sorted(response.status_code for response in responses) == [200, 422]
+    async with cinema.db() as db:
+        room = await db.get(RoomModel, cinema.room_id)
+        assert room is not None
+        assert room.row_count * room.seats_per_row == 2000
+
+
+async def test_legacy_room_requires_repair_before_creating_new_session(
+    cinema: CinemaTest,
+) -> None:
+    session_id = await cinema.create_session()
+    async with cinema.db.begin() as db:
+        await db.execute(
+            update(RoomModel)
+            .where(RoomModel.id == cinema.room_id)
+            .values(row_count=101)
+        )
+    starts_at = datetime.now(UTC) + timedelta(hours=5)
+    response = await cinema.http.post(
+        f"{API}/sessions",
+        headers=cinema.auth(cinema.admin_id),
+        json={
+            "movie_id": str(cinema.movie_id),
+            "room_id": str(cinema.room_id),
+            "starts_at": starts_at.isoformat(),
+            "ends_at": (starts_at + timedelta(hours=1)).isoformat(),
+            "price": "25.00",
+        },
+    )
+    assert response.status_code == 409
+    assert await cinema.available(session_id) == [
+        "1-1",
+        "1-2",
+        "1-3",
+        "2-1",
+        "2-2",
+        "2-3",
+    ]

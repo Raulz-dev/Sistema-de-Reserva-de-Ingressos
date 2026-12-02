@@ -1,13 +1,14 @@
 from uuid import UUID
 
-from app.security.password import PasswordHasher
+from anyio import to_thread
+
+from app.security.password import PasswordHasher, password_work_limiter
 from app.users.domain.exceptions import (
     InvalidCredentialsError,
     PasswordMismatchError,
     UserNotFoundError,
 )
 from app.users.domain.repository import UserRepository
-from app.users.domain.user import User
 
 
 class ChangePassword:
@@ -19,9 +20,10 @@ class ChangePassword:
         self,
         user_id: UUID,
         email: str,
+        current_password: str,
         new_password: str,
         new_password_confirmation: str,
-    ) -> User:
+    ) -> None:
         user = await self._repository.find_by_id(user_id)
 
         if user is None:
@@ -33,8 +35,19 @@ class ChangePassword:
         if new_password != new_password_confirmation:
             raise PasswordMismatchError("As senhas não coincidem.")
 
-        password_hash = self._password_hasher.hash(new_password)
+        valid = await to_thread.run_sync(
+            self._password_hasher.verify,
+            current_password,
+            user.password_hash,
+            limiter=password_work_limiter,
+        )
+        if not valid:
+            raise InvalidCredentialsError("E-mail ou credenciais inválidas.")
 
-        user.change_password_hash(password_hash)
-
-        return await self._repository.update_user(user)
+        password_hash = await to_thread.run_sync(
+            self._password_hasher.hash, new_password, limiter=password_work_limiter
+        )
+        if not await self._repository.change_password(
+            user.id, user.password_hash, password_hash
+        ):
+            raise InvalidCredentialsError("E-mail ou credenciais inválidas.")

@@ -3,6 +3,10 @@ from uuid import UUID, uuid7
 
 from app.cinemas.domain.exceptions import InvalidRoomError
 
+MAX_ROOM_ROWS = 100
+MAX_SEATS_PER_ROW = 100
+MAX_ROOM_CAPACITY = 2000
+
 
 @dataclass(slots=True)
 class Room:
@@ -30,13 +34,22 @@ class Room:
     def change_name(self, value: str) -> None:
         self.name = self._validate_name(value)
 
-    def change_row_count(self, value: int) -> None:
-        self.row_count = self._validate_positive_integer(value, "linhas")
+    def change_layout(self, row_count: int, seats_per_row: int) -> None:
+        self.validate_layout(row_count, seats_per_row)
+        self.row_count = row_count
+        self.seats_per_row = seats_per_row
 
-    def change_seats_per_row(self, value: int) -> None:
-        self.seats_per_row = self._validate_positive_integer(
-            value, "assentos por linha"
-        )
+    @classmethod
+    def validate_layout(cls, row_count: int, seats_per_row: int) -> None:
+        rows = cls._validate_positive_integer(row_count, "fileiras")
+        seats = cls._validate_positive_integer(seats_per_row, "assentos por fileira")
+        if rows > MAX_ROOM_ROWS or seats > MAX_SEATS_PER_ROW:
+            raise InvalidRoomError(
+                f"A sala aceita até {MAX_ROOM_ROWS} fileiras e "
+                f"{MAX_SEATS_PER_ROW} assentos por fileira."
+            )
+        if rows * seats > MAX_ROOM_CAPACITY:
+            raise InvalidRoomError(f"A sala aceita até {MAX_ROOM_CAPACITY} assentos.")
 
     def deactivate(self) -> None:
         self.is_active = False

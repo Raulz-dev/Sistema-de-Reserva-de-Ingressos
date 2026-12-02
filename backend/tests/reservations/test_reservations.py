@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID, uuid7
 from zoneinfo import ZoneInfo
 
@@ -6,7 +6,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
-from app.reservations.domain.reservation import Reservation, ReservationSession, Seat
+from app.reservations.domain.reservation import AvailableSeatPage, Reservation, Seat
 from app.reservations.presentation.dependencies import get_reservation_repository
 from app.users.domain.user import User
 from app.users.presentation.dependencies import get_current_user
@@ -18,9 +18,10 @@ class FakeReservationRepository:
     def __init__(self) -> None:
         self.reservations: list[Reservation] = []
 
-    async def list_available_seats(self, session_id: UUID) -> list[Seat]:
-        layout = ReservationSession(session_id, NOW + timedelta(hours=1), True, 2, 2)
-        return layout.available_seats({Seat(1, 2)})
+    async def list_available_seats(
+        self, session_id: UUID, offset: int, limit: int
+    ) -> AvailableSeatPage:
+        return AvailableSeatPage([Seat(1, 1), Seat(2, 1), Seat(2, 2)], None)
 
     async def create_reservation(
         self, session_id: UUID, user_id: UUID, seats: tuple[Seat, ...]
@@ -60,6 +61,7 @@ async def test_seats_are_public_and_identified_by_coordinates(repository) -> Non
     assert response.json() == {
         "session_id": str(session_id),
         "available_seats": ["1-1", "2-1", "2-2"],
+        "next_offset": None,
     }
 
 

@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
+from app.cinemas.domain.exceptions import InvalidRoomError
 from app.cinemas.domain.repository import RoomRepository
 from app.movies.domain.repository import MovieRepository
 from app.sessions.domain.exceptions import (
@@ -34,8 +35,16 @@ class CreateSession:
     ) -> Session:
         if await self._movie_repository.find_movie_by_id(movie_id) is None:
             raise SessionMovieNotFoundError("Filme ativo não encontrado.")
-        if await self._room_repository.find_active_room_by_id(room_id) is None:
+        room = await self._room_repository.find_active_room_by_id(room_id)
+        if room is None:
             raise SessionRoomNotFoundError("Sala ativa não encontrada.")
+
+        try:
+            room.validate_layout(room.row_count, room.seats_per_row)
+        except InvalidRoomError as error:
+            raise SessionConflictError(
+                "Atualize o mapa da sala aos limites atuais antes de criar uma sessão."
+            ) from error
 
         session = Session(movie_id, room_id, starts_at, ends_at, price)
         if await self._repository.has_room_conflict(room_id, starts_at, ends_at):

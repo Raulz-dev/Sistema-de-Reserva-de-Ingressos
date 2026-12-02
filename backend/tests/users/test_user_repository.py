@@ -19,6 +19,9 @@ class IntegrityErrorSession:
     async def get(self, model_type, model_id):
         return self.stored_user
 
+    async def flush(self) -> None:
+        await self.commit()
+
     async def commit(self) -> None:
         raise IntegrityError("statement", {}, Exception("duplicate email"))
 

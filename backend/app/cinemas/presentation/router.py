@@ -17,6 +17,7 @@ from app.cinemas.domain.cinema import Cinema
 from app.cinemas.domain.exceptions import (
     CinemaNameAlreadyExistsError,
     CinemaNotFoundError,
+    InvalidRoomError,
     RoomNameAlreadyExistsError,
     RoomNotFoundError,
 )
@@ -150,6 +151,10 @@ async def create_room(
         return room_to_response(room)
     except CinemaNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except InvalidRoomError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     except RoomNameAlreadyExistsError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
@@ -190,6 +195,10 @@ async def update_room(
         return room_to_response(room)
     except (CinemaNotFoundError, RoomNotFoundError) as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except InvalidRoomError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     except RoomNameAlreadyExistsError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 

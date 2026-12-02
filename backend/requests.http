@@ -1,17 +1,45 @@
 @baseUrl = http://localhost:8000/api/v1
 @userId = 019ff881-7e3b-76c9-8d0e-d46ecb1b5fc9
+@sessionId = preencha-com-o-id-da-sessao
 @adminToken = cole-o-token-de-um-administrador-aqui
 
 
-### Criar usuário
-# @name createUser
+### Solicitar cadastro
 POST {{baseUrl}}/users
 Content-Type: application/json
 
 {
-  "name": "Raul Silva",
-  "email": "raul@example.com",
-  "password": "12345678"
+  "email": "pessoa@example.com"
+}
+
+
+### Confirmar cadastro com o código recebido por e-mail
+POST {{baseUrl}}/users/confirm
+Content-Type: application/json
+
+{
+  "token": "cole-o-codigo-do-email",
+  "name": "Pessoa Teste",
+  "password": "senhaInicial123"
+}
+
+
+### Solicitar recuperação de senha
+POST {{baseUrl}}/auth/password-reset/request
+Content-Type: application/json
+
+{
+  "email": "pessoa@example.com"
+}
+
+
+### Redefinir senha com o código recebido por e-mail
+POST {{baseUrl}}/auth/password-reset/confirm
+Content-Type: application/json
+
+{
+  "token": "cole-o-codigo-do-email",
+  "new_password": "senhaRecuperada123"
 }
 
 
@@ -21,8 +49,28 @@ POST {{baseUrl}}/auth/login
 Content-Type: application/json
 
 {
-  "email": "raul@example.com",
-  "password": "12345678"
+  "email": "pessoa@example.com",
+  "password": "senhaInicial123"
+}
+
+
+### Solicitar verificação de e-mail para recuperar a conta futuramente
+POST {{baseUrl}}/auth/email-verification/request
+Content-Type: application/json
+Authorization: Bearer {{loginUser.response.body.$.access_token}}
+
+{
+  "current_password": "senhaInicial123"
+}
+
+
+### Confirmar verificação de e-mail
+POST {{baseUrl}}/auth/email-verification/confirm
+Content-Type: application/json
+Authorization: Bearer {{loginUser.response.body.$.access_token}}
+
+{
+  "token": "cole-o-codigo-do-email"
 }
 
 
@@ -32,7 +80,7 @@ Authorization: Bearer {{adminToken}}
 
 
 ### Buscar usuário por ID
-GET {{baseUrl}}/users/{{createUser.response.body.$.id}}
+GET {{baseUrl}}/users/{{userId}}
 Authorization: Bearer {{loginUser.response.body.$.access_token}}
 
 
@@ -49,12 +97,13 @@ Authorization: Bearer {{adminToken}}
 
 
 ### Alterar senha
-PUT {{baseUrl}}/users/change_password/{{createUser.response.body.$.id}}
+PUT {{baseUrl}}/users/change_password/{{userId}}
 Content-Type: application/json
 Authorization: Bearer {{loginUser.response.body.$.access_token}}
 
 {
-  "email": "raul@example.com",
+  "email": "pessoa@example.com",
+  "current_password": "senhaInicial123",
   "new_password": "novaSenha123",
   "new_password_confirmation": "novaSenha123"
 }
@@ -210,3 +259,9 @@ Authorization: Bearer {{adminToken}}
 ### Desativar cinema (somente admin)
 DELETE {{baseUrl}}/cinemas/{{createCinema.response.body.$.id}}
 Authorization: Bearer {{adminToken}}
+
+### Consultar a primeira página de assentos disponíveis
+GET {{baseUrl}}/sessions/{{sessionId}}/seats?limit=250
+
+### Consultar a página seguinte usando o next_offset retornado
+GET {{baseUrl}}/sessions/{{sessionId}}/seats?limit=250&offset=250
